@@ -8,11 +8,12 @@ package npm
 import (
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
 	"github.com/DataDog/datadog-agent/test/e2e-framework/components/datadog/agentparams"
 	"github.com/DataDog/datadog-agent/test/e2e-framework/components/docker"
 	"github.com/DataDog/datadog-agent/test/e2e-framework/resources/aws"
 	"github.com/DataDog/datadog-agent/test/e2e-framework/scenarios/aws/ec2"
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	ec2windows "github.com/DataDog/datadog-agent/test/e2e-framework/scenarios/aws/ec2/windows"
 	"github.com/DataDog/datadog-agent/test/e2e-framework/testing/components"
@@ -37,19 +38,19 @@ func TestEC2VMWKitSuite(t *testing.T) {
 
 	s := &ec2VMWKitSuite{}
 
-	e2eParams := []e2e.SuiteOption{e2e.WithProvisioner(provisioners.NewTypedPulumiProvisioner("hostHttpbin", hostDockerHttpbinEnvProvisionerWindows(), nil))}
+	e2eParams := []e2e.SuiteOption{e2e.WithProvisioner(provisioners.NewTypedPulumiProvisioner("hostHttpbin", hostDockerHttpbinEnvProvisionerWindows(systemProbeConfigNPM), nil))}
 
 	e2e.Run(t, s, e2eParams...)
 }
 
-func hostDockerHttpbinEnvProvisionerWindows(opt ...ec2windows.RunOption) provisioners.PulumiEnvRunFunc[hostHttpbinEnvWindows] {
+func hostDockerHttpbinEnvProvisionerWindows(config string, opt ...ec2windows.RunOption) provisioners.PulumiEnvRunFunc[hostHttpbinEnvWindows] {
 	return func(ctx *pulumi.Context, env *hostHttpbinEnvWindows) error {
 		awsEnv, err := aws.NewEnvironment(ctx)
 		if err != nil {
 			return err
 		}
 		opts := []ec2windows.RunOption{
-			ec2windows.WithAgentOptions(agentparams.WithSystemProbeConfig(systemProbeConfigNPM)),
+			ec2windows.WithAgentOptions(agentparams.WithSystemProbeConfig(config)),
 		}
 		if len(opt) > 0 {
 			opts = append(opts, opt...)
