@@ -23,6 +23,7 @@ import (
 	filter "github.com/DataDog/datadog-agent/comp/core/workloadfilter/def"
 	integrations "github.com/DataDog/datadog-agent/comp/logs/integrations/def"
 	"github.com/DataDog/datadog-agent/pkg/aggregator/sender"
+	"github.com/DataDog/datadog-agent/pkg/aggregator/sender/vbrsender"
 	"github.com/DataDog/datadog-agent/pkg/collector/check"
 	checkid "github.com/DataDog/datadog-agent/pkg/collector/check/id"
 	"github.com/DataDog/datadog-agent/pkg/collector/loaders"
@@ -45,6 +46,17 @@ type commonInstanceConfig struct {
 	LoaderName string `yaml:"loader"`
 }
 
+// vbrCompressedCheckNames is a TEMPORARY hardcoded allowlist of check names
+// that get VBR-compressed metrics (see pkg/aggregator/sender/vbrsender).
+// This will become a real Agent configuration option later; for now it's
+// how the VBR project's Phase 1 gets tested end to end.
+var vbrCompressedCheckNames = map[string]bool{
+	"openmetrics": true,
+	// TEMPORARY: stands in for "openmetrics" in this sandbox, which can't
+	// build Python/rtloader support (see pkg/collector/corechecks/vbrscrapeprobe).
+	"vbr_scrape_probe": true,
+}
+
 func init() {
 	schedulerErrs = expvar.NewMap("CheckScheduler")
 	schedulerErrs.Set("LoaderErrors", expvar.Func(func() interface{} {
@@ -57,20 +69,22 @@ func init() {
 
 // CheckScheduler is the check scheduler
 type CheckScheduler struct {
-	configToChecks map[string][]checkid.ID // cache the ID of checks we load for each config
-	loaders        []check.Loader
-	collector      option.Option[collectorcomp.Component]
-	senderManager  sender.SenderManager
-	m              sync.RWMutex
+	configToChecks   map[string][]checkid.ID // cache the ID of checks we load for each config
+	loaders          []check.Loader
+	collector        option.Option[collectorcomp.Component]
+	senderManager    sender.SenderManager
+	vbrSenderManager sender.SenderManager
+	m                sync.RWMutex
 }
 
 // InitCheckScheduler creates and returns a check scheduler
 func InitCheckScheduler(collector option.Option[collectorcomp.Component], senderManager sender.SenderManager, logReceiver option.Option[integrations.Component], tagger tagger.Component, filterStore filter.Component) *CheckScheduler {
 	checkScheduler = &CheckScheduler{
-		collector:      collector,
-		senderManager:  senderManager,
-		configToChecks: make(map[string][]checkid.ID),
-		loaders:        make([]check.Loader, 0, len(loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore))),
+		collector:        collector,
+		senderManager:    senderManager,
+		vbrSenderManager: vbrsender.Wrap(senderManager),
+		configToChecks:   make(map[string][]checkid.ID),
+		loaders:          make([]check.Loader, 0, len(loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore))),
 	}
 	// add the check loaders
 	for _, loader := range loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore) {
@@ -168,6 +182,11 @@ func (s *CheckScheduler) getChecks(config integration.Config) ([]check.Check, er
 	checks := []check.Check{}
 	numLoaders := len(s.loaders)
 
+	senderManager := s.senderManager
+	if vbrCompressedCheckNames[config.Name] {
+		senderManager = s.vbrSenderManager
+	}
+
 	initConfig := commonInitConfig{}
 	err := yaml.Unmarshal(config.InitConfig, &initConfig)
 	if err != nil {
@@ -206,7 +225,7 @@ func (s *CheckScheduler) getChecks(config integration.Config) ([]check.Check, er
 				log.Debugf("Loader name %v does not match, skip loader %v for check %v", selectedInstanceLoader, loader.Name(), config.Name)
 				continue
 			}
-			c, err := loader.Load(s.senderManager, config, instance, instanceIndex)
+			c, err := loader.Load(senderManager, config, instance, instanceIndex)
 			if err == nil {
 				log.Debugf("%v: successfully loaded check '%s'", loader, config.Name)
 				checks = append(checks, c)
