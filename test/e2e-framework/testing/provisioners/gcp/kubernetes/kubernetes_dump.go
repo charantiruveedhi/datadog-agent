@@ -88,11 +88,11 @@ func DumpOpenshiftClusterState(ctx context.Context, name string) (ret string, er
 
 	sshOutput, err := sshutils.SshRunCommand(
 		sshClient,
-		"cat .kube/config",
+		"cat ~/.crc/machines/crc/kubeconfig",
 		&out,
 	)
 	if err != nil {
-		err = fmt.Errorf("failed to read kubeconfig under '.kube/config': %w", err)
+		err = fmt.Errorf("failed to read kubeconfig under '~/.crc/machines/crc/kubeconfig': %w", err)
 		err = errors.Join(append(errs, err)...)
 		return
 	}
@@ -100,6 +100,11 @@ func DumpOpenshiftClusterState(ctx context.Context, name string) (ret string, er
 	kubeConfig, err := clientcmd.Load(sshOutput)
 	if err != nil {
 		err = fmt.Errorf("failed to load kubeconfig: %w", err)
+		err = errors.Join(append(errs, err)...)
+		return
+	}
+	if len(kubeConfig.Clusters) == 0 {
+		err = fmt.Errorf("kubeconfig from '~/.crc/machines/crc/kubeconfig' has no clusters defined")
 		err = errors.Join(append(errs, err)...)
 		return
 	}
