@@ -125,6 +125,10 @@ func K8sAppDefinition(e config.Env, kubeProvider *kubernetes.Provider, opts ...p
 		etcdImage = strings.SplitN(e.ImagePullRegistry(), ",", 2)[0] + "/quay/coreos/etcd:v3.5.1"
 	}
 
+	deploymentOpts := append(append([]pulumi.ResourceOption{}, opts...),
+		pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "20m", Update: "10m", Delete: "10m"}),
+	)
+
 	_, err = appsv1.NewDeployment(e.Ctx(), "etcd", &appsv1.DeploymentArgs{
 		Metadata: &metav1.ObjectMetaArgs{
 			Name:      pulumi.String("etcd"),
@@ -202,6 +206,12 @@ func K8sAppDefinition(e config.Env, kubeProvider *kubernetes.Provider, opts ...p
 									MountPath: pulumi.String("/var/lib/etcd"),
 								},
 							},
+							Resources: &corev1.ResourceRequirementsArgs{
+								Requests: pulumi.StringMap{
+									"cpu":    pulumi.String("50m"),
+									"memory": pulumi.String("64Mi"),
+								},
+							},
 						},
 						&corev1.ContainerArgs{
 							Name:  pulumi.String("etcd-config"),
@@ -212,6 +222,12 @@ func K8sAppDefinition(e config.Env, kubeProvider *kubernetes.Provider, opts ...p
 							},
 							Args: pulumi.StringArray{
 								pulumi.String(storeCheckConfigScript),
+							},
+							Resources: &corev1.ResourceRequirementsArgs{
+								Requests: pulumi.StringMap{
+									"cpu":    pulumi.String("25m"),
+									"memory": pulumi.String("32Mi"),
+								},
 							},
 						},
 					},
@@ -224,7 +240,7 @@ func K8sAppDefinition(e config.Env, kubeProvider *kubernetes.Provider, opts ...p
 				},
 			},
 		},
-	}, opts...)
+	}, deploymentOpts...)
 	if err != nil {
 		return nil, err
 	}
