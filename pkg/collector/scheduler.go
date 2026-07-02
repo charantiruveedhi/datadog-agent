@@ -46,18 +46,6 @@ type commonInstanceConfig struct {
 	LoaderName string `yaml:"loader"`
 }
 
-// vbrCompressedCheckNames returns the set of check names that should get
-// VBR-compressed metrics (see pkg/aggregator/sender/vbrsender), from the
-// checks.vbr_compression_checks config setting.
-func vbrCompressedCheckNames() map[string]bool {
-	names := setup.Datadog().GetStringSlice("checks.vbr_compression_checks")
-	m := make(map[string]bool, len(names))
-	for _, name := range names {
-		m[name] = true
-	}
-	return m
-}
-
 func init() {
 	schedulerErrs = expvar.NewMap("CheckScheduler")
 	schedulerErrs.Set("LoaderErrors", expvar.Func(func() interface{} {
@@ -70,22 +58,27 @@ func init() {
 
 // CheckScheduler is the check scheduler
 type CheckScheduler struct {
-	configToChecks   map[string][]checkid.ID // cache the ID of checks we load for each config
-	loaders          []check.Loader
-	collector        option.Option[collectorcomp.Component]
-	senderManager    sender.SenderManager
-	vbrSenderManager sender.SenderManager
-	m                sync.RWMutex
+	configToChecks map[string][]checkid.ID // cache the ID of checks we load for each config
+	loaders        []check.Loader
+	collector      option.Option[collectorcomp.Component]
+	senderManager  sender.SenderManager
+	m              sync.RWMutex
 }
 
 // InitCheckScheduler creates and returns a check scheduler
 func InitCheckScheduler(collector option.Option[collectorcomp.Component], senderManager sender.SenderManager, logReceiver option.Option[integrations.Component], tagger tagger.Component, filterStore filter.Component) *CheckScheduler {
+	// Every loader (Go, Python, ...) reaches the aggregator exclusively
+	// through this one manager, so it's the single place that decides
+	// per-check whether to VBR-compress (see vbrsender.SenderManager.
+	// GetSender) — a check loaded via a captured sender-resolution path
+	// (e.g. Python's) still gets the right decision, since there's no
+	// second, uncompressed manager instance to accidentally bypass it with.
+	senderManager = vbrsender.Wrap(senderManager, setup.Datadog().GetBool("checks.vbr_compression_dry_run"))
 	checkScheduler = &CheckScheduler{
-		collector:        collector,
-		senderManager:    senderManager,
-		vbrSenderManager: vbrsender.Wrap(senderManager, setup.Datadog().GetBool("checks.vbr_compression_dry_run")),
-		configToChecks:   make(map[string][]checkid.ID),
-		loaders:          make([]check.Loader, 0, len(loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore))),
+		collector:      collector,
+		senderManager:  senderManager,
+		configToChecks: make(map[string][]checkid.ID),
+		loaders:        make([]check.Loader, 0, len(loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore))),
 	}
 	// add the check loaders
 	for _, loader := range loaders.LoaderCatalog(senderManager, logReceiver, tagger, filterStore) {
@@ -183,11 +176,6 @@ func (s *CheckScheduler) getChecks(config integration.Config) ([]check.Check, er
 	checks := []check.Check{}
 	numLoaders := len(s.loaders)
 
-	senderManager := s.senderManager
-	if vbrCompressedCheckNames()[config.Name] {
-		senderManager = s.vbrSenderManager
-	}
-
 	initConfig := commonInitConfig{}
 	err := yaml.Unmarshal(config.InitConfig, &initConfig)
 	if err != nil {
@@ -226,7 +214,7 @@ func (s *CheckScheduler) getChecks(config integration.Config) ([]check.Check, er
 				log.Debugf("Loader name %v does not match, skip loader %v for check %v", selectedInstanceLoader, loader.Name(), config.Name)
 				continue
 			}
-			c, err := loader.Load(senderManager, config, instance, instanceIndex)
+			c, err := loader.Load(s.senderManager, config, instance, instanceIndex)
 			if err == nil {
 				log.Debugf("%v: successfully loaded check '%s'", loader, config.Name)
 				checks = append(checks, c)
