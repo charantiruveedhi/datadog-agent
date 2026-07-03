@@ -30,8 +30,8 @@ import (
 )
 
 // newTestManagerV2WithLocalStorage builds a minimal ManagerV2 wired to a real on-disk local
-// storage backend, configured to persist profiles as uncompressed protobuf. Only the fields used
-// by persistProfile are populated.
+// storage backend, configured to persist profiles in the security-profile format (the format the
+// reload path reads back). Only the fields used by persistProfile are populated.
 func newTestManagerV2WithLocalStorage(t *testing.T) (*ManagerV2, string) {
 	t.Helper()
 
@@ -43,7 +43,7 @@ func newTestManagerV2WithLocalStorage(t *testing.T) (*ManagerV2, string) {
 		statsdClient: &statsd.NoOpClient{},
 		localStorage: localStorage,
 		configuredStorageRequests: perFormatStorageRequests([]config.StorageRequest{
-			config.NewStorageRequest(config.LocalStorage, config.Protobuf, false, dir),
+			config.NewStorageRequest(config.LocalStorage, config.Profile, false, dir),
 		}),
 	}
 	return m, dir
@@ -67,46 +67,48 @@ func newTestProfileWithNodes(name string, nodeCount int) *profile.Profile {
 	return p
 }
 
-// TestManagerV2_persistProfile_skipsDisabled guards against persisting a profile that has been
-// disabled by the max-size safeguard. Disable() drops the activity tree, so persisting would
-// overwrite the last good on-disk profile with an empty, enabled-looking one and break the
-// self-heal path that re-disables over-limit workloads after a restart.
-func TestManagerV2_persistProfile_skipsDisabled(t *testing.T) {
-	// A fresh profile that gets disabled before it was ever persisted must not create a file.
-	t.Run("never persists a disabled profile", func(t *testing.T) {
+// TestManagerV2_persistProfile_persistsDisabledState verifies that a profile disabled by the
+// max-size safeguard is persisted to local storage carrying its disabled state, so it reloads as
+// disabled after an Agent restart instead of coming back enabled and re-learning the workload.
+func TestManagerV2_persistProfile_persistsDisabledState(t *testing.T) {
+	selector := cgroupModel.WorkloadSelector{Image: "img", Tag: "v1"}
+
+	// A profile disabled by the safeguard (tree dropped) must still be written to disk and must
+	// reload as disabled.
+	t.Run("persists a disabled profile and reloads it as disabled", func(t *testing.T) {
 		m, dir := newTestManagerV2WithLocalStorage(t)
-		p := newTestProfileWithNodes("disabled-only", 8)
+		p := newTestProfileWithNodes("disabled", 8)
 		p.Disable()
-
-		m.persistProfile(p)
-
-		entries, err := os.ReadDir(dir)
-		require.NoError(t, err)
-		assert.Empty(t, entries, "a disabled profile must not be written to disk")
-	})
-
-	// The realistic scenario: a profile is persisted while enabled, then crosses the max size and
-	// is disabled. A later persistence tick must leave the existing on-disk profile untouched.
-	t.Run("preserves the existing on-disk profile after disable", func(t *testing.T) {
-		m, dir := newTestManagerV2WithLocalStorage(t)
-		p := newTestProfileWithNodes("over-limit", 8)
-
-		m.persistProfile(p)
-
-		filePath := filepath.Join(dir, "over-limit."+config.Protobuf.String())
-		before, err := os.ReadFile(filePath)
-		require.NoError(t, err)
-		require.NotEmpty(t, before, "an enabled profile should have been persisted")
-
-		// The workload crosses the max size: the safeguard disables it and drops its tree.
-		p.Disable()
+		require.False(t, p.IsEnabled())
 		require.True(t, p.ActivityTree.IsEmpty())
 
 		m.persistProfile(p)
 
-		after, err := os.ReadFile(filePath)
+		filePath := filepath.Join(dir, "disabled."+config.Profile.String())
+		_, err := os.Stat(filePath)
+		require.NoError(t, err, "a disabled profile must be persisted so its state survives a restart")
+
+		reloaded := profile.New(profile.WithWorkloadSelector(selector))
+		ok, err := m.localStorage.Load(&selector, reloaded)
 		require.NoError(t, err)
-		assert.Equal(t, before, after, "persisting a disabled profile must not overwrite the on-disk profile")
+		require.True(t, ok, "the persisted disabled profile should be found on disk")
+		assert.False(t, reloaded.IsEnabled(), "a profile persisted as disabled must reload as disabled")
+	})
+
+	// An enabled profile keeps being persisted with its tree and reloads as enabled.
+	t.Run("persists an enabled profile and reloads it as enabled", func(t *testing.T) {
+		m, _ := newTestManagerV2WithLocalStorage(t)
+		p := newTestProfileWithNodes("enabled", 8)
+		require.True(t, p.IsEnabled())
+
+		m.persistProfile(p)
+
+		reloaded := profile.New(profile.WithWorkloadSelector(selector))
+		ok, err := m.localStorage.Load(&selector, reloaded)
+		require.NoError(t, err)
+		require.True(t, ok, "the persisted enabled profile should be found on disk")
+		assert.True(t, reloaded.IsEnabled(), "an enabled profile must reload as enabled")
+		assert.False(t, reloaded.ActivityTree.IsEmpty(), "an enabled profile keeps its tree")
 	})
 }
 

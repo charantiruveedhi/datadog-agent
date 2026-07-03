@@ -424,24 +424,33 @@ func (m *ManagerV2) persistAllProfiles() {
 
 // persistProfile encodes and persists a single profile to all configured storage backends
 func (m *ManagerV2) persistProfile(p *profile.Profile) {
-	if !p.IsEnabled() {
-		return
+	enabled := p.IsEnabled()
+
+	encoded := make(map[config.StorageFormat]*bytes.Buffer)
+	for format, requests := range m.configuredStorageRequests {
+		for _, request := range requests {
+			if !enabled && request.Type != config.LocalStorage {
+				continue
+			}
+
+			data, ok := encoded[format]
+			if !ok {
+				var err error
+				data, err = p.Encode(format)
+				if err != nil {
+					seclog.Errorf("couldn't encode profile [%s] to %s format: %v", p.GetSelectorStr(), format, err)
+					break
+				}
+				encoded[format] = data
+			}
+
+			m.persistProfileToStorage(p, request, data)
+		}
 	}
 
-	format := config.Protobuf
-	requests := m.configuredStorageRequests[format]
-
-	data, err := p.Encode(format)
-	if err != nil {
-		seclog.Errorf("couldn't encode profile [%s] to %s format: %v", p.GetSelectorStr(), format, err)
-		return
+	if enabled {
+		p.SetHasAlreadyBeenSent()
 	}
-
-	for _, request := range requests {
-		m.persistProfileToStorage(p, request, data)
-	}
-
-	p.SetHasAlreadyBeenSent()
 }
 
 // persistProfileToStorage persists profile data to a specific storage backend
