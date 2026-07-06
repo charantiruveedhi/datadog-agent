@@ -26,13 +26,19 @@ func makeGoTestResult(rules ...*rule.Rule) language.GenerateResult {
 	return language.GenerateResult{Gen: rules, Imports: imports}
 }
 
+// emptyConfig returns a config with dd_linux_bpf disabled, for tests that
+// don't exercise the linux_bpf rescue path in replaceGoTests.
+func emptyConfig() *config.Config {
+	return &config.Config{Exts: map[string]interface{}{}}
+}
+
 func newLang() *lang {
 	return NewLanguage().(*lang)
 }
 
 func TestReplaceGoTests_NonGoTestPassesThrough(t *testing.T) {
 	lib := rule.NewRule("go_library", "lib")
-	result := newLang().replaceGoTests(makeGoTestResult(lib), nil, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(lib), nil, "")
 
 	if len(result.Gen) != 1 || result.Gen[0].Kind() != "go_library" {
 		t.Errorf("expected go_library to pass through, got %v", result.Gen)
@@ -50,7 +56,7 @@ func TestReplaceGoTests_SingleGoTest(t *testing.T) {
 	orig.SetAttr("embed", []string{":pkg"})
 	orig.SetAttr("deps", []string{"//some/dep"})
 
-	result := newLang().replaceGoTests(makeGoTestResult(orig), nil, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(orig), nil, "")
 
 	if len(result.Gen) != 1 {
 		t.Fatalf("expected 1 gen rule, got %d", len(result.Gen))
@@ -78,7 +84,7 @@ func TestReplaceGoTests_AttrsCarriedOver(t *testing.T) {
 	orig.SetAttr("data", []string{"testdata/foo.json"})
 	orig.SetAttr("target_compatible_with", []string{"@platforms//os:linux"})
 
-	result := newLang().replaceGoTests(makeGoTestResult(orig), nil, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(orig), nil, "")
 	r := result.Gen[0]
 
 	if got := r.AttrStrings("embed"); !stringSlicesEqual(got, []string{":mypkg"}) {
@@ -109,7 +115,7 @@ func TestReplaceGoTests_ExistingAttrsPreserved(t *testing.T) {
 	prior.SetAttr("srcs", []string{"stale.go"}) // Gazelle-owned -> should NOT carry over
 	file := &rule.File{Rules: []*rule.Rule{prior}}
 
-	result := newLang().replaceGoTests(makeGoTestResult(fresh), file, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(fresh), file, "")
 	r := result.Gen[0]
 
 	if got := r.AttrStrings("data"); !stringSlicesEqual(got, []string{"testdata/foo.json"}) {
@@ -150,7 +156,7 @@ func TestReplaceGoTests_KeepCommentPreserved(t *testing.T) {
 	}
 	file := &rule.File{Rules: []*rule.Rule{prior}}
 
-	result := newLang().replaceGoTests(makeGoTestResult(fresh), file, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(fresh), file, "")
 	r := result.Gen[0]
 	list, ok := r.Attr("tags").(*bzl.ListExpr)
 	if !ok {
@@ -164,7 +170,7 @@ func TestReplaceGoTests_KeepCommentPreserved(t *testing.T) {
 
 func TestReplaceGoTests_ImportsForwarded(t *testing.T) {
 	orig := rule.NewRule("go_test", "t")
-	result := newLang().replaceGoTests(makeGoTestResult(orig), nil, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(orig), nil, "")
 	if len(result.Imports) != len(result.Gen) {
 		t.Errorf("Imports len %d != Gen len %d", len(result.Imports), len(result.Gen))
 	}
@@ -178,7 +184,7 @@ func TestReplaceGoTests_MixedRules(t *testing.T) {
 	tst := rule.NewRule("go_test", "lib_test")
 	bin := rule.NewRule("go_binary", "main")
 
-	result := newLang().replaceGoTests(makeGoTestResult(lib, tst, bin), nil, "")
+	result := newLang().replaceGoTests(emptyConfig(), makeGoTestResult(lib, tst, bin), nil, "")
 
 	if len(result.Gen) != 3 {
 		t.Fatalf("expected 3 gen rules, got %d", len(result.Gen))
@@ -373,6 +379,92 @@ dd_agent_go_test(
 	}
 	if file.Rules[0].Kind() != "go_test" {
 		t.Errorf("expected go_test after reverting, got %s", file.Rules[0].Kind())
+	}
+}
+
+// TestGenerateRules_LinuxBPFOnlyTestSurvivesFlavorPruning reproduces the bug
+// found while auditing pkg/dyninst after "bazel: globally enable
+// dd_agent_go_test for pkg/": a package with both "dd_agent_go_test on" and
+// "dd_linux_bpf on" (dyninst's real, inherited state) whose test sources are
+// gated entirely behind //go:build linux_bpf lost its test rule outright.
+//
+// linux_bpf isn't in any flavor's tag set, so applicableFlavors always
+// returns none for such a package; replaceGoTests used to delete the rule on
+// the spot in that case. applyLinuxBPF -- which exists precisely to rescue
+// and tag linux_bpf-gated tests -- only runs afterward and only mutates rules
+// still present in result.Gen, so it never got a chance to save it.
+func TestGenerateRules_LinuxBPFOnlyTestSurvivesFlavorPruning(t *testing.T) {
+	dir := t.TempDir()
+	writeGoFile(t, dir, "x_test.go", "//go:build linux_bpf")
+
+	fresh := rule.NewRule("go_test", "pkg_test")
+	fresh.SetAttr("srcs", []string{"x_test.go"})
+
+	l := &lang{Language: &fakeGoLang{result: language.GenerateResult{
+		Gen:     []*rule.Rule{fresh},
+		Imports: []interface{}{nil},
+	}}}
+	c := &config.Config{Exts: map[string]interface{}{
+		extName:         ddAgentGoTestConfig{enabled: true},
+		linuxBPFExtName: ddLinuxBPFConfig{enabled: true},
+	}}
+
+	result := l.GenerateRules(language.GenerateArgs{Config: c, Dir: dir})
+
+	if len(result.Gen) != 1 {
+		t.Fatalf("expected the linux_bpf-gated test to survive, got %d gen rules: %v", len(result.Gen), result.Gen)
+	}
+	got := result.Gen[0]
+	if got.Kind() != "go_test" {
+		t.Errorf("expected the rescued rule to stay a plain go_test (not a flavor), got %s", got.Kind())
+	}
+	if want := []string{"test", linuxBPFTag}; !stringSlicesEqual(got.AttrStrings("gotags"), want) {
+		t.Errorf("gotags = %v, want %v", got.AttrStrings("gotags"), want)
+	}
+	if want := []string{linuxPlatform}; !stringSlicesEqual(got.AttrStrings("target_compatible_with"), want) {
+		t.Errorf("target_compatible_with = %v, want %v", got.AttrStrings("target_compatible_with"), want)
+	}
+}
+
+// TestGenerateRules_LinuxBPFRescueDeletesStaleFlavoredRule covers a package
+// whose test sources used to have an applicable flavor (so it was converted
+// to dd_agent_go_test) and later became linux_bpf-only. The rescue path must
+// remove that stale dd_agent_go_test, not leave it alongside the plain
+// go_test it rescues.
+func TestGenerateRules_LinuxBPFRescueDeletesStaleFlavoredRule(t *testing.T) {
+	dir := t.TempDir()
+	writeGoFile(t, dir, "x_test.go", "//go:build linux_bpf")
+
+	file, err := rule.LoadData("BUILD.bazel", "some/pkg", []byte(`
+dd_agent_go_test(
+    name = "pkg_test",
+    srcs = ["x_test.go"],
+)
+`))
+	if err != nil {
+		t.Fatalf("LoadData: %v", err)
+	}
+
+	fresh := rule.NewRule("go_test", "pkg_test")
+	fresh.SetAttr("srcs", []string{"x_test.go"})
+
+	l := &lang{Language: &fakeGoLang{result: language.GenerateResult{
+		Gen:     []*rule.Rule{fresh},
+		Imports: []interface{}{nil},
+	}}}
+	c := &config.Config{Exts: map[string]interface{}{
+		extName:         ddAgentGoTestConfig{enabled: true},
+		linuxBPFExtName: ddLinuxBPFConfig{enabled: true},
+	}}
+
+	result := l.GenerateRules(language.GenerateArgs{Config: c, File: file, Dir: dir})
+	merger.MergeFile(file, result.Empty, result.Gen, merger.PreResolve, l.Kinds(), nil)
+
+	if len(file.Rules) != 1 {
+		t.Fatalf("expected 1 rule after merge, got %d: %v", len(file.Rules), file.Rules)
+	}
+	if file.Rules[0].Kind() != "go_test" {
+		t.Errorf("expected the stale dd_agent_go_test to be replaced by the rescued go_test, got %s", file.Rules[0].Kind())
 	}
 }
 
