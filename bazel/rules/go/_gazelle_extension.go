@@ -118,18 +118,17 @@ func (l *lang) Configure(c *config.Config, rel string, f *rule.File) {
 func (l *lang) GenerateRules(args language.GenerateArgs) language.GenerateResult {
 	result := l.Language.GenerateRules(args)
 	if shouldReplace(args.Config) {
-		result = l.replaceGoTests(result, args.File, args.Dir)
+		result = l.replaceGoTests(args.Config, result, args.File, args.Dir)
 	} else {
-		// Preserve the go_build_tags extension's behaviour for non-opted packages:
-		// every go_test still needs gotags = ["test"] so that rules_go's
-		// configuration transition propagates the "test" build tag to transitive
-		// library deps that use //go:build test.
-		for _, r := range result.Gen {
-			if r.Kind() == "go_test" {
-				addStringToListIfMissing(r, "gotags", "test")
-			}
-		}
 		result = l.revertDdAgentGoTests(result, args.File)
+	}
+	// Plain go_test rules don't go through the flavor_gotags() macro, so they
+	// need gotags = ["test"] themselves for rules_go to propagate the "test"
+	// build tag to transitive deps.
+	for _, r := range result.Gen {
+		if r.Kind() == "go_test" {
+			addStringToListIfMissing(r, "gotags", "test")
+		}
 	}
 	if linuxBPFEnabled(args.Config) {
 		result = l.applyLinuxBPF(result, args)
@@ -166,7 +165,11 @@ func shouldReplace(c *config.Config) bool {
 // dd_agent_go_test's MergeableAttrs are owned by the macro (e.g. gotags is replaced
 // by flavor_gotags at expansion time). Everything else is hand-maintained and
 // must be carried over.
-func (l *lang) replaceGoTests(result language.GenerateResult, file *rule.File, pkgDir string) language.GenerateResult {
+//
+// c lets a linux_bpf-only go_test (no applicable flavor, see below) survive
+// as a plain rule when "# gazelle:dd_linux_bpf on" is set, so applyLinuxBPF
+// can tag and keep it afterward.
+func (l *lang) replaceGoTests(c *config.Config, result language.GenerateResult, file *rule.File, pkgDir string) language.GenerateResult {
 	managed := make(map[string]bool)
 	for attr := range l.Language.Kinds()["go_test"].MergeableAttrs {
 		managed[attr] = true
@@ -195,6 +198,23 @@ func (l *lang) replaceGoTests(result language.GenerateResult, file *rule.File, p
 			imports = append(imports, imp)
 			continue
 		}
+
+		srcs := r.AttrStrings("srcs")
+		fl := applicableFlavors(srcs, pkgDir)
+
+		// linux_bpf isn't in any flavor's tag set, so applicableFlavors is
+		// always empty here. Leave it as a plain go_test for applyLinuxBPF to
+		// rescue below, dropping any stale dd_agent_go_test left over from
+		// before the package's tests became linux_bpf-only.
+		if len(fl) == 0 && len(srcs) > 0 && linuxBPFEnabled(c) && srcsRequireLinuxBPF(srcs, pkgDir) {
+			if existingDd, ok := findRule(file, "dd_agent_go_test", r.Name()); ok {
+				existingDd.Delete()
+			}
+			gen = append(gen, r)
+			imports = append(imports, imp)
+			continue
+		}
+
 		nr := rule.NewRule("dd_agent_go_test", r.Name())
 		for _, attr := range r.AttrKeys() {
 			copyAttr(r, nr, attr)
@@ -227,8 +247,7 @@ func (l *lang) replaceGoTests(result language.GenerateResult, file *rule.File, p
 		// run". We do the cross-source analysis at Gazelle time and either
 		// drop the rule entirely (no flavor applies) or restrict the macro
 		// to the applicable subset.
-		if srcs := nr.AttrStrings("srcs"); len(srcs) > 0 {
-			fl := applicableFlavors(srcs, pkgDir)
+		if len(srcs) > 0 {
 			if len(fl) == 0 {
 				if existingDd, ok := findRule(file, "dd_agent_go_test", r.Name()); ok {
 					existingDd.Delete()
