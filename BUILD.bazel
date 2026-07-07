@@ -85,12 +85,6 @@ exports_files(["go.mod"])
 # gazelle:exclude cmd/security-agent/subcommands/compliance
 # gazelle:exclude cmd/security-agent/subcommands/start
 # gazelle:exclude cmd/serverless-init/*.go
-# cloudservice imports mode and log directly; excluded alongside them until that
-# chain (mode -> log -> pkg/serverless/logs -> comp/logs/agent/impl and its
-# launchers) is migrated, then drop this exclude too.
-# gazelle:exclude cmd/serverless-init/cloudservice
-# gazelle:exclude cmd/serverless-init/log
-# gazelle:exclude cmd/serverless-init/mode
 # gazelle:exclude cmd/system-probe/modules
 # gazelle:exclude cmd/system-probe/subcommands/compliance
 # gazelle:exclude cmd/system-probe/subcommands/run
@@ -109,7 +103,6 @@ exports_files(["go.mod"])
 # gazelle:exclude comp/logs/adscheduler/fx
 # gazelle:exclude comp/logs/adscheduler/impl
 # gazelle:exclude comp/logs/agent/fx
-# gazelle:exclude comp/logs/agent/impl
 # gazelle:exclude comp/logs/streamlogs/fx
 # gazelle:exclude comp/metadata/clusteragent/fx
 # gazelle:exclude comp/metadata/clusteragent/impl
@@ -211,10 +204,7 @@ exports_files(["go.mod"])
 # Parent BUILD.bazel reaches into tmpl/ via intra-package paths; a local stub would split the package and break those refs.
 # gazelle:exclude pkg/fleet/installer/packages/embedded/tmpl
 # gazelle:exclude pkg/gpu/integrationtests
-# gazelle:exclude pkg/logs/launchers/container/tailerfactory
-# gazelle:exclude pkg/logs/launchers/file/*.go
-# gazelle:exclude pkg/logs/launchers/integration
-# gazelle:exclude pkg/logs/launchers/journald
+# gazelle:exclude pkg/logs/launchers/file/launcher_privileged_logs_test.go
 # gazelle:exclude pkg/network/protocols/http/gotls/lookup/luts.go
 # gazelle:exclude pkg/network/protocols/http/gotls/lookup/main.go
 # gazelle:exclude pkg/network/tracer/connection/*.go
@@ -230,7 +220,6 @@ exports_files(["go.mod"])
 # gazelle:exclude pkg/privileged-logs/test
 # gazelle:exclude pkg/process/monitor
 # gazelle:exclude pkg/process/runner/mocks
-# gazelle:exclude pkg/serverless/logs
 # gazelle:exclude pkg/serverless/otlp
 # gazelle:exclude pkg/serverless/trace/span_modifer_test.go
 # gazelle:exclude pkg/serverless/trace/span_modifier.go
