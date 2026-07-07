@@ -1477,11 +1477,18 @@ func (suite *k8sSuite) testAdmissionControllerPod(namespace string, name string,
 		env[envVar.Name] = envVar.Value
 	}
 
-	if suite.Contains(env, "DD_DOGSTATSD_URL") {
-		suite.Equal("unix:///var/run/datadog/dsd.socket", env["DD_DOGSTATSD_URL"])
-	}
-	if suite.Contains(env, "DD_TRACE_AGENT_URL") {
-		suite.Equal("unix:///var/run/datadog/apm.socket", env["DD_TRACE_AGENT_URL"])
+	if suite.runtime == "cri-o" {
+		// OpenShift disables the UDS socket mechanism to avoid conflicting with SCCs
+		// (see BuildOpenShiftHelmValues), so the admission controller injects DD_AGENT_HOST
+		// instead of socket-based env vars.
+		suite.Contains(env, "DD_AGENT_HOST")
+	} else {
+		if suite.Contains(env, "DD_DOGSTATSD_URL") {
+			suite.Equal("unix:///var/run/datadog/dsd.socket", env["DD_DOGSTATSD_URL"])
+		}
+		if suite.Contains(env, "DD_TRACE_AGENT_URL") {
+			suite.Equal("unix:///var/run/datadog/apm.socket", env["DD_TRACE_AGENT_URL"])
+		}
 	}
 	suite.Contains(env, "DD_ENTITY_ID")
 	if suite.Contains(env, "DD_ENV") {
@@ -1506,11 +1513,15 @@ func (suite *k8sSuite) testAdmissionControllerPod(namespace string, name string,
 		pod.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes"], ",",
 	)
 
-	if suite.Contains(hostPathVolumes, "datadog") {
-		// trim trailing '/' if exists
-		ddHostPath := strings.TrimSuffix(hostPathVolumes["datadog"].Path, "/")
-		suite.Contains("/var/run/datadog", ddHostPath)
-		suite.Contains(volumesMarkedAsSafeToEvict, "datadog")
+	if suite.runtime != "cri-o" {
+		// The "datadog" hostPath volume and mount only exist in socket-based injection,
+		// which OpenShift disables (see the DD_AGENT_HOST check above).
+		if suite.Contains(hostPathVolumes, "datadog") {
+			// trim trailing '/' if exists
+			ddHostPath := strings.TrimSuffix(hostPathVolumes["datadog"].Path, "/")
+			suite.Contains("/var/run/datadog", ddHostPath)
+			suite.Contains(volumesMarkedAsSafeToEvict, "datadog")
+		}
 	}
 
 	volumeMounts := make(map[string][]string)
@@ -1518,8 +1529,10 @@ func (suite *k8sSuite) testAdmissionControllerPod(namespace string, name string,
 		volumeMounts[volumeMount.Name] = append(volumeMounts[volumeMount.Name], volumeMount.MountPath)
 	}
 
-	if suite.Contains(volumeMounts, "datadog") {
-		suite.ElementsMatch([]string{"/var/run/datadog"}, volumeMounts["datadog"])
+	if suite.runtime != "cri-o" {
+		if suite.Contains(volumeMounts, "datadog") {
+			suite.ElementsMatch([]string{"/var/run/datadog"}, volumeMounts["datadog"])
+		}
 	}
 
 	switch language {
