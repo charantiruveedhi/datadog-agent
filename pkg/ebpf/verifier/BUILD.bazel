@@ -35,11 +35,8 @@ go_test(
         "verifier_log_parser_test.go",
     ],
     embed = [":verifier"],
-    gotags = [
-        "test",
-        "linux_bpf",
-    ],
-    tags = ["manual"],  # keep
+    gotags = ["linux_bpf"],
+    tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//pkg/ebpf",
