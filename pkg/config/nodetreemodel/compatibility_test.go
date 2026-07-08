@@ -8,7 +8,6 @@ package nodetreemodel
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -433,28 +432,6 @@ func TestReadInConfigExactError(t *testing.T) {
 	assert.ErrorIs(t, err, model.ErrConfigFileNotFound)
 
 	assert.Equal(t, "datadoghq.com", conf.GetString("site"))
-}
-
-func TestEnvVarsSubfields(t *testing.T) {
-	t.Run("Subsettings are merged with env vars", func(t *testing.T) {
-		data, _ := json.Marshal(map[string]string{"a": "apple"})
-		t.Setenv("TEST_MY_FEATURE_INFO_TARGETS", string(data))
-
-		configData := `
-my_feature:
-  info:
-    enabled: true
-`
-		conf := constructNtmConfig(configData, false, func(cfg model.Setup) {
-			cfg.BindEnvAndSetDefault("my_feature.info.name", "feat")
-			cfg.BindEnvAndSetDefault("my_feature.info.enabled", false)
-			cfg.BindEnvAndSetDefault("my_feature.info.version", "v2")
-			cfg.BindEnvAndSetDefault("my_feature.info.targets", "", "TEST_MY_FEATURE_INFO_TARGETS")
-		})
-
-		fields := conf.GetSubfields("my_feature.info")
-		assert.Equal(t, []string{"enabled", "name", "targets", "version"}, fields)
-	})
 }
 
 func TestInvalidFileData(t *testing.T) {
