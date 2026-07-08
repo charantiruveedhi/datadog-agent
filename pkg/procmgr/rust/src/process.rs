@@ -308,7 +308,7 @@ impl ManagedProcess {
             .config
             .working_dir
             .as_ref()
-            .map(|dir| std::path::PathBuf::from(dir));
+            .map(std::path::PathBuf::from);
 
         Ok(SpawnRequest {
             command: self.config.command.clone(),
