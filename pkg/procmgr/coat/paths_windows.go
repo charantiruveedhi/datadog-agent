@@ -20,7 +20,9 @@ func agentInstallRoot() string {
 }
 
 func procmgrConfigPath(_ string, configFile string) string {
-	return filepath.Join(windowsProcmgrConfigDir(), configFile)
+	// dd-procmgr reads processes.d from the agent install root layout
+	// (`InstallPath\processes.d` on Windows), matching the fleet installer.
+	return filepath.Join(agentInstallRoot(), processesDirRel, configFile)
 }
 
 // installMarkerPaths returns paths to check for an installed DDOT payload on Windows.
