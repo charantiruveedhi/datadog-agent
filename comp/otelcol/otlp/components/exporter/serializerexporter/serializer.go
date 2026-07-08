@@ -167,7 +167,7 @@ func InitSerializer(logger *zap.Logger, cfg *ExporterConfig, sourceProvider sour
 			if err != nil {
 				return ""
 			}
-			return s.Identifier
+			return s.Identifier.Primary
 		}),
 		fx.Provide(newOrchestratorinterfaceimpl),
 		fx.Provide(serializer.NewSerializer),
