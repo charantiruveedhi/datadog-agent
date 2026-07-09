@@ -48,7 +48,7 @@ func retrieveAndStoreConfig(ctx context.Context, dc *DeviceContext, conn ncmremo
 			logger.Warnf("unable to store %s config: %v", mode, err)
 		}
 	}
-	conf := ncmreport.ToNetworkDeviceConfig(deviceID, dc.device.IPAddress, confType, dc.profile.Name, metadata, dc.GetTags(), redactedConfig, configID, configHash)
+	conf := ncmreport.ToNetworkDeviceConfig(deviceID, dc.device.IPAddress, confType, string(dc.profile.Name), metadata, dc.GetTags(), redactedConfig, configID, configHash)
 	return &conf, stored, nil
 }
 
