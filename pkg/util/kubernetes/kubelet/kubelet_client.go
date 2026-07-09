@@ -121,6 +121,11 @@ func newForConfig(config *kubeletClientConfig, timeout time.Duration) (*kubeletC
 }
 
 func (kc *kubeletClient) checkConnection(ctx context.Context) error {
+	// override the timeout for the check only
+	// this will not affect the timeout for the actual client at runtime.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
 	_, statusCode, err := kc.query(ctx, "/healthz")
 	if err != nil {
 		return err
