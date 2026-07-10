@@ -206,12 +206,17 @@ AGENTS.md                          ← repo-wide: architecture, workflow, review
 ├── test/e2e-framework/AGENTS.md   ← E2E framework: environments, provisioners, agentparams
 ├── test/fakeintake/AGENTS.md      ← fakeintake: endpoints, client API, extension guide
 ├── pkg/.../AGENTS.md              ← package-level: structure, patterns, pitfalls
-└── .claude/skills/*/SKILL.md      ← task-specific: step-by-step procedures
+└── .agents/skills/*/SKILL.md      ← task-specific: step-by-step procedures
 ```
 
 Each level inherits context from its parent via `CLAUDE.md` (`@../../CLAUDE.md`
 → `@AGENTS.md`). Keep information at the right level — don't duplicate
 repo-wide rules in sub-project files.
+
+Skills live in the provider-agnostic `.agents/skills/` directory (read natively by
+Codex); `.claude/skills` is a committed symlink into it so Claude Code discovers them
+too. This requires `git config core.symlinks true` (and Developer Mode on Windows) so
+the symlink materializes on checkout instead of a placeholder text file.
 
 ### What to update and when
 
@@ -219,7 +224,7 @@ repo-wide rules in sub-project files.
 |------|-------------|
 | `AGENTS.md` (root) | Architecture, workflow, build commands, or review guidelines change |
 | Sub-project `AGENTS.md` | APIs, conventions, or extension patterns in that sub-project change |
-| `.claude/skills/*/SKILL.md` | A skill's steps, examples, or recommendations become outdated |
+| `.agents/skills/*/SKILL.md` | A skill's steps, examples, or recommendations become outdated |
 
 Keep rules generalizable. A good guideline covers a class of bugs, not a single
 incident. Think bias/variance: too specific and it only catches one bug; too

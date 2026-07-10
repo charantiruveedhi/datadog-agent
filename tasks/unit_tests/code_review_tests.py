@@ -45,11 +45,11 @@ class TestCodeReviewPrompt(unittest.TestCase):
 
     def test_select_guideline_paths_includes_matching_scoped_guidelines(self):
         self.assertEqual(
-            select_guideline_paths(("bazel/rules/foo.bzl", ".claude/skills/my-skill/SKILL.md")),
+            select_guideline_paths(("bazel/rules/foo.bzl", ".agents/skills/my-skill/SKILL.md")),
             (
                 "codereview_guideline.md",
                 "bazel/codereview_guideline.md",
-                ".claude/skills/codereview_guideline.md",
+                ".agents/skills/codereview_guideline.md",
             ),
         )
 
@@ -59,8 +59,8 @@ class TestCodeReviewPrompt(unittest.TestCase):
             (repo_root / "codereview_guideline.md").write_text("root rules\n", encoding="utf-8")
             (repo_root / "bazel").mkdir()
             (repo_root / "bazel" / "codereview_guideline.md").write_text("bazel rules\n", encoding="utf-8")
-            (repo_root / ".claude" / "skills").mkdir(parents=True)
-            (repo_root / ".claude" / "skills" / "codereview_guideline.md").write_text(
+            (repo_root / ".agents" / "skills").mkdir(parents=True)
+            (repo_root / ".agents" / "skills" / "codereview_guideline.md").write_text(
                 "skill rules\n",
                 encoding="utf-8",
             )

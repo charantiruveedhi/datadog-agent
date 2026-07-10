@@ -240,14 +240,17 @@ CLAUDE_PERSONAL.md
 
 # Claude Code auto-jira work tracking (local only, never commit)
 AUTO_JIRA.md
-.claude/skills/auto-jira/SKILL.notes.md
 
 # Claude Code worktrees (local development, not for repo)
 .claude/worktrees/
 
-# Codex
-.agents/
+# Codex local import artifacts (agents/config/hooks/MCP regenerated per-dev).
+# .agents/skills/ is the committed canonical home for skills; .claude/skills symlinks to it.
+.agents/*
+!.agents/skills/
 .codex/
+# auto-jira local work tracking lives under the committed skills tree; never commit it
+.agents/skills/auto-jira/SKILL.notes.md
 
 # Zed config
 .zed

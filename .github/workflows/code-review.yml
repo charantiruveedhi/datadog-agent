@@ -28,7 +28,7 @@ jobs:
       prompt_file: |
         codereview_guideline.md
         bazel/codereview_guideline.md
-        .claude/skills/codereview_guideline.md
+        .agents/skills/codereview_guideline.md
       review_event: COMMENT_ONLY
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
