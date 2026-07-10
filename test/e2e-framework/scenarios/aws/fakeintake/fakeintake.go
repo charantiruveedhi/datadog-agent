@@ -66,7 +66,7 @@ func NewECSFargateInstance(e aws.Environment, name string, option ...Option) (*f
 			map[string]awsxEcs.TaskDefinitionContainerDefinitionArgs{"fakeintake": *fargateLinuxContainerDefinition(apiKeyParam.Name, params)},
 			apiKeyParam.Name,
 			nil,
-			"public.ecr.aws/datadog/agent:latest",
+			"public.ecr.aws/datadog/agent:v407b61b1",
 			opts...,
 		)
 		if err != nil {
