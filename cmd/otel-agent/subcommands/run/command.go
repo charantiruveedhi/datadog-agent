@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	ddgostatsd "github.com/DataDog/datadog-go/v5/statsd"
@@ -89,7 +88,6 @@ import (
 	"github.com/DataDog/datadog-agent/pkg/util/fxutil"
 	utilhttp "github.com/DataDog/datadog-agent/pkg/util/http"
 	"github.com/DataDog/datadog-agent/pkg/util/option"
-	"github.com/DataDog/datadog-agent/pkg/util/winutil"
 
 	"go.uber.org/fx"
 )
@@ -398,14 +396,11 @@ func buildConfigURIs(params *cliParams) []string {
 	return uris
 }
 
-// resolveFleetPoliciesDir returns DD_FLEET_POLICIES_DIR when set, otherwise the Windows
-// registry fleet_policies_dir value (config experiments flip this key).
+// resolveFleetPoliciesDir returns DD_FLEET_POLICIES_DIR when set, otherwise a
+// platform-specific fleet policies directory (registry on Windows).
 func resolveFleetPoliciesDir() string {
 	if v := os.Getenv("DD_FLEET_POLICIES_DIR"); v != "" {
 		return v
 	}
-	if runtime.GOOS == "windows" {
-		return winutil.ReadFleetPoliciesDirFromRegistry()
-	}
-	return ""
+	return fleetPoliciesDirFromPlatform()
 }
