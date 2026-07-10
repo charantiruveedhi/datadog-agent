@@ -7,19 +7,20 @@ package stats
 
 import (
 	"slices"
+	"time"
 
 	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 	"github.com/DataDog/datadog-agent/pkg/trace/log"
 	"github.com/DataDog/datadog-agent/pkg/trace/transform"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
-	pb "github.com/DataDog/datadog-agent/pkg/proto/pbgo/trace"
 	"github.com/DataDog/datadog-agent/pkg/trace/config"
 	"github.com/DataDog/datadog-agent/pkg/trace/traceutil"
 )
 
-// chunkKey is used to group TraceChunks
+// chunkKey is used to group spans that share aggregation metadata (env/host/version/cid).
 type chunkKey struct {
 	traceIDUInt64 uint64
 	env           string
@@ -43,8 +44,9 @@ func OTLPTracesToConcentratorInputs(
 // OTLPTracesToConcentratorInputsWithObfuscation converts eligible OTLP spans to Concentrator Input.
 // The converted Inputs only have the minimal number of fields for APM stats calculation and are only meant
 // to be used in Concentrator.Add(). Do not use them for other purposes.
-// This function enables obfuscation of spans prior to stats calculation and datadogconnector will migrate
-// to this function once this function is published as part of latest pkg/trace module.
+//
+// OB-2985: builds StatSpans directly from OTel pdata via NewStatSpanFromOTel (NativeSpans on Input),
+// avoiding per-span pb.Span Meta/Metrics map allocations that previously dominated GC CPU.
 func OTLPTracesToConcentratorInputsWithObfuscation(
 	traces ptrace.Traces,
 	conf *config.AgentConfig,
@@ -59,8 +61,21 @@ func OTLPTracesToConcentratorInputsWithObfuscation(
 	for _, resName := range conf.Ignore["resource"] {
 		ignoreResNames[resName] = struct{}{}
 	}
-	chunks := make(map[chunkKey]*pb.TraceChunk)
+
+	// Temporary SpanConcentrator used only for NewStatSpanFromOTel eligibility checks.
+	// Must match Concentrator's ComputeStatsBySpanKind so filtering is identical to the
+	// old OtelSpanToDDSpanMinimal → NewStatSpanFromPB path.
+	sc := NewSpanConcentrator(&SpanConcentratorConfig{
+		ComputeStatsBySpanKind: conf.ComputeStatsBySpanKind,
+		BucketInterval:         conf.BucketInterval.Nanoseconds(),
+	}, time.Now())
+
+	type nativeChunk struct {
+		spans []NativeOTelSpan
+	}
+	chunks := make(map[chunkKey]*nativeChunk)
 	containerTagsByID := make(map[string][]string)
+
 	for spanID, otelspan := range spanByID {
 		otelres := resByID[spanID]
 		var resourceName string
@@ -97,6 +112,16 @@ func OTLPTracesToConcentratorInputsWithObfuscation(
 				containerTagsByID[cid] = ctags
 			}
 		}
+
+		_, isTop := topLevelSpans[spanID]
+		statSpan, ok := sc.NewStatSpanFromOTel(otelspan, otelres, scopeByID[spanID], isTop, topLevelByKind, conf, peerTagKeys)
+		if !ok {
+			continue
+		}
+		if obfuscator != nil {
+			obfuscateStatSpanForConcentrator(obfuscator, statSpan, conf, otelspan, otelres)
+		}
+
 		ckey := chunkKey{
 			traceIDUInt64: traceutil.OTelTraceIDToUint64(otelspan.TraceID()),
 			env:           env,
@@ -106,28 +131,22 @@ func OTLPTracesToConcentratorInputsWithObfuscation(
 		}
 		chunk, ok := chunks[ckey]
 		if !ok {
-			chunk = &pb.TraceChunk{}
+			chunk = &nativeChunk{}
 			chunks[ckey] = chunk
 		}
-		_, isTop := topLevelSpans[spanID]
-		ddSpan := transform.OtelSpanToDDSpanMinimal(otelspan, otelres, scopeByID[spanID], isTop, topLevelByKind, conf, peerTagKeys)
-		if obfuscator != nil {
-			obfuscateSpanForConcentrator(obfuscator, ddSpan, conf)
-		}
-		chunk.Spans = append(chunk.Spans, ddSpan)
+		chunk.spans = append(chunk.spans, NativeOTelSpan{
+			StatSpan: statSpan,
+			Env:      env,
+			Hostname: hostname,
+			Version:  version,
+			Weight:   1, // OTel minimal path never copies _sample_rate into Metrics; weight is always 1
+		})
 	}
 
 	inputs := make([]Input, 0, len(chunks))
 	for ckey, chunk := range chunks {
-		pt := traceutil.ProcessedTrace{
-			TraceChunk:     chunk,
-			Root:           traceutil.GetRoot(chunk.Spans),
-			TracerEnv:      ckey.env,
-			AppVersion:     ckey.version,
-			TracerHostname: ckey.hostname,
-		}
 		inputs = append(inputs, Input{
-			Traces:        []traceutil.ProcessedTrace{pt},
+			NativeSpans:   chunk.spans,
 			ContainerID:   ckey.cid,
 			ContainerTags: containerTagsByID[ckey.cid],
 		})
@@ -135,21 +154,26 @@ func OTLPTracesToConcentratorInputsWithObfuscation(
 	return inputs
 }
 
-func obfuscateSpanForConcentrator(o *obfuscate.Obfuscator, span *pb.Span, conf *config.AgentConfig) {
-	if span.Meta == nil {
-		return
-	}
-	switch span.Type {
+// obfuscateStatSpanForConcentrator obfuscates the StatSpan resource string for stats aggregation.
+// Unlike obfuscateSpanForConcentrator, this does not allocate a pb.Span Meta map.
+func obfuscateStatSpanForConcentrator(o *obfuscate.Obfuscator, s *StatSpan, conf *config.AgentConfig, otelspan ptrace.Span, otelres pcommon.Resource) {
+	switch s.typ {
 	case "sql", "cassandra":
-		_, err := transform.ObfuscateSQLSpan(o, span)
+		if s.resource == "" {
+			return
+		}
+		dbms := traceutil.GetOTelAttrFromEitherMap(otelspan.Attributes(), otelres.Attributes(), true, transform.TagDBMS)
+		oq, err := o.ObfuscateSQLStringForDBMS(s.resource, dbms)
 		if err != nil {
-			log.Debugf("Error parsing SQL query: %v. Resource: %q", err, span.Resource)
+			log.Debugf("Error parsing SQL query: %v. Resource: %q", err, s.resource)
+			s.resource = transform.TextNonParsable
+			return
 		}
+		s.resource = oq.Query
 	case "redis":
-		span.Resource = o.QuantizeRedisString(span.Resource)
-		if conf.Obfuscation.Redis.Enabled {
-			transform.ObfuscateRedisSpan(o, span, conf.Obfuscation.Redis.RemoveAllArgs)
-		}
+		s.resource = o.QuantizeRedisString(s.resource)
+		// Meta-level redis.raw_command obfuscation is skipped: it does not affect APM stats aggregation.
+		_ = conf
 	}
 }
 

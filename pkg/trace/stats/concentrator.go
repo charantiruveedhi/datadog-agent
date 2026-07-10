@@ -117,6 +117,22 @@ type Input struct {
 	ContainerID   string
 	ContainerTags []string
 	ProcessTags   string
+
+	// NativeSpans, when non-empty, are StatSpans already built from OTel pdata
+	// without an intermediate pb.Span. Prefer this path for OTel ingestion to
+	// avoid Meta/Metrics map allocations (OB-2985).
+	NativeSpans []NativeOTelSpan
+}
+
+// NativeOTelSpan is a StatSpan plus the aggregation metadata needed to add it
+// to the concentrator without going through pb.Span / ProcessedTrace.
+type NativeOTelSpan struct {
+	StatSpan *StatSpan
+	Env      string
+	Hostname string
+	Version  string
+	Weight   float64
+	Origin   string
 }
 
 // InputV1 specifies a set of traces originating from a certain payload.
@@ -151,8 +167,47 @@ func (c *Concentrator) Add(t Input) {
 		processTagsHash: processTagsHash(t.ProcessTags),
 		processTags:     t.ProcessTags,
 	}
+	if len(t.NativeSpans) > 0 {
+		c.addNativeOTel(t.NativeSpans, tags)
+		return
+	}
 	for _, trace := range t.Traces {
 		c.addNow(&trace, tags)
+	}
+}
+
+func (c *Concentrator) addNativeOTel(spans []NativeOTelSpan, tags infraTags) {
+	if !c.cidStats {
+		tags.containerID = ""
+	}
+	if !c.processStats {
+		tags.processTagsHash = 0
+		tags.processTags = ""
+	}
+	for _, ns := range spans {
+		if ns.StatSpan == nil {
+			continue
+		}
+		hostname := ns.Hostname
+		if hostname == "" {
+			hostname = c.agentHostname
+		}
+		env := ns.Env
+		if env == "" {
+			env = c.agentEnv
+		}
+		weight := ns.Weight
+		if weight <= 0 {
+			weight = 1
+		}
+		aggKey := PayloadAggregationKey{
+			Env:             env,
+			Hostname:        hostname,
+			Version:         ns.Version,
+			ContainerID:     tags.containerID,
+			ProcessTagsHash: tags.processTagsHash,
+		}
+		c.spanConcentrator.addSpan(ns.StatSpan, aggKey, tags, ns.Origin, weight)
 	}
 }
 

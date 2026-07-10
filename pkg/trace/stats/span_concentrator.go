@@ -6,14 +6,20 @@
 package stats
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+
 	"github.com/DataDog/datadog-agent/pkg/obfuscate"
 	pb "github.com/DataDog/datadog-agent/pkg/proto/pbgo/trace"
 	"github.com/DataDog/datadog-agent/pkg/proto/pbgo/trace/idx"
+	"github.com/DataDog/datadog-agent/pkg/trace/config"
 	"github.com/DataDog/datadog-agent/pkg/trace/log"
+	"github.com/DataDog/datadog-agent/pkg/trace/transform"
 	"github.com/DataDog/datadog-agent/pkg/trace/traceutil"
 )
 
@@ -147,6 +153,143 @@ func (sc *SpanConcentrator) NewStatSpanFromPB(s *pb.Span, peerTags []string) (st
 			"",
 		},
 	)
+}
+
+// NewStatSpanFromOTel builds a StatSpan directly from an OTel span and resource.
+// Unlike NewStatSpanFromPB, this avoids allocating a pb.Span with Meta/Metrics maps.
+// Only the fields required for APM stats are read from pcommon.Map via targeted lookups.
+//
+// OB-2985: native OTel ingestion path for datadogconnector APM stats.
+func (sc *SpanConcentrator) NewStatSpanFromOTel(
+	otelspan ptrace.Span,
+	otelres pcommon.Resource,
+	lib pcommon.InstrumentationScope,
+	isTopLevel, topLevelByKind bool,
+	conf *config.AgentConfig,
+	peerTagKeys []string,
+) (statSpan *StatSpan, ok bool) {
+	sattr := otelspan.Attributes()
+	rattr := otelres.Attributes()
+	spanKind := otelspan.Kind()
+
+	spanKindName := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, true, transform.KeyDatadogSpanKind)
+	if spanKindName == "" && !conf.OTLPReceiver.IgnoreMissingDatadogFields {
+		spanKindName = traceutil.OTelSpanKindName(spanKind)
+	}
+
+	eligibleSpanKind := sc.computeStatsBySpanKind && computeStatsForSpanKind(spanKindName)
+	measured := false
+	if isMeasured := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, false, "_dd.measured"); isMeasured == "1" {
+		measured = true
+	} else if topLevelByKind && (spanKind == ptrace.SpanKindClient || spanKind == ptrace.SpanKindProducer) {
+		measured = true
+	}
+	if !(isTopLevel || measured || eligibleSpanKind) {
+		return nil, false
+	}
+	if v, ok := sattr.Get("_dd.partial_version"); ok {
+		if v.Type() == pcommon.ValueTypeDouble && v.Double() >= 0 {
+			return nil, false
+		}
+		if v.Type() == pcommon.ValueTypeInt && v.Int() >= 0 {
+			return nil, false
+		}
+	}
+
+	service := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, true, transform.KeyDatadogService)
+	name := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, true, transform.KeyDatadogName)
+	resource := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, true, transform.KeyDatadogResource)
+	typ := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, true, transform.KeyDatadogType)
+
+	if !conf.OTLPReceiver.IgnoreMissingDatadogFields {
+		if service == "" {
+			service = traceutil.GetOTelService(otelspan, otelres, true)
+		}
+		if transform.OperationAndResourceNameV2Enabled(conf) {
+			if name == "" {
+				name = traceutil.GetOTelOperationNameV2(otelspan, otelres)
+			}
+			if resource == "" {
+				resource = traceutil.GetOTelResourceV2(otelspan, otelres)
+			}
+		} else {
+			if name == "" {
+				name = traceutil.GetOTelOperationNameV1(otelspan, otelres, lib, conf.OTLPReceiver.SpanNameAsResourceName, conf.OTLPReceiver.SpanNameRemappings, true)
+			}
+			if resource == "" {
+				resource = traceutil.GetOTelResourceV1(otelspan, otelres)
+			}
+		}
+		if typ == "" {
+			if !conf.HasFeature("disable_receive_resource_spans_v2") {
+				typ = traceutil.GetOTelSpanType(otelspan, otelres)
+			} else {
+				typ = traceutil.GetOTelAttrValInResAndSpanAttrs(otelspan, otelres, true, "span.type")
+				if typ == "" {
+					typ = traceutil.SpanKind2Type(otelspan, otelres)
+				}
+			}
+		}
+	}
+
+	var errFlag int32
+	if isErrorVal, ok := sattr.Get(transform.KeyDatadogError); ok {
+		errFlag = int32(isErrorVal.Int())
+	} else if otelspan.Status().Code() == ptrace.StatusCodeError {
+		errFlag = 1
+	}
+
+	baseService := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, false, tagBaseService)
+	matchingPeers := matchingPeerTagsFromOTel(sattr, rattr, spanKindName, baseService, peerTagKeys)
+
+	return &StatSpan{
+		service:          service,
+		resource:         resource,
+		name:             name,
+		typ:              typ,
+		error:            errFlag,
+		parentID:         traceutil.OTelSpanIDToUint64(otelspan.ParentSpanID()),
+		start:            int64(otelspan.StartTimestamp()),
+		duration:         int64(otelspan.EndTimestamp()) - int64(otelspan.StartTimestamp()),
+		spanKind:         spanKindName,
+		statusCode:       transform.GetOTelStatusCode(otelspan, otelres, conf.OTLPReceiver.IgnoreMissingDatadogFields),
+		isTopLevel:       isTopLevel,
+		matchingPeerTags: matchingPeers,
+		grpcStatusCode:   getGRPCStatusCodeFromOTel(sattr, rattr),
+	}, true
+}
+
+func matchingPeerTagsFromOTel(sattr, rattr pcommon.Map, spanKind, baseService string, peerTagKeys []string) []string {
+	keys := peerTagKeysToAggregateForSpan(spanKind, baseService, peerTagKeys)
+	if len(keys) == 0 {
+		return nil
+	}
+	var pt []string
+	for _, t := range keys {
+		if v := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, false, t); v != "" {
+			v = obfuscate.QuantizePeerIPAddresses(v)
+			pt = append(pt, t+":"+v)
+		}
+	}
+	return pt
+}
+
+func getGRPCStatusCodeFromOTel(sattr, rattr pcommon.Map) string {
+	statusCodeFields := []string{"rpc.grpc.status_code", "grpc.code", "rpc.grpc.status.code", "grpc.status.code"}
+	for _, key := range statusCodeFields {
+		if strC := traceutil.GetOTelAttrFromEitherMap(sattr, rattr, false, key); strC != "" {
+			if c, err := strconv.ParseUint(strC, 10, 32); err == nil {
+				return strconv.FormatUint(c, 10)
+			}
+			strC = strings.TrimPrefix(strC, "StatusCode.")
+			strCUpper := strings.ToUpper(strC)
+			if statusCode, exists := grpcStatusMap[strCUpper]; exists {
+				return statusCode
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // StatSpanConfig holds the configuration options for creating a StatSpan using NewStatSpanWithConfig
