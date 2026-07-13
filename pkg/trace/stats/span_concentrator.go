@@ -245,6 +245,73 @@ func (sc *SpanConcentrator) NewStatSpanWithConfig(config StatSpanConfig) (statSp
 	}, true
 }
 
+// NativeStatSpanInput holds pre-resolved fields for creating a StatSpan without
+// allocating pb.Span Meta/Metrics maps (OB-2985 OTel path).
+type NativeStatSpanInput struct {
+	Service                 string
+	Resource                string
+	Name                    string
+	Type                    string
+	ParentID                uint64
+	Start                   int64
+	Duration                int64
+	Error                   int32
+	SpanKind                string
+	ServiceSource           string
+	StatusCode              uint32
+	GRPCStatusCode          string
+	IsTopLevel              bool
+	Measured                bool
+	BaseService             string
+	PeerTagKeys             []string
+	PeerTagValues           map[string]string
+	AdditionalMetricTagKeys []string
+	AdditionalMetricTagValues map[string]string
+	HTTPMethod              string
+	HTTPEndpoint            string
+}
+
+// NewStatSpanFromNative builds a StatSpan from pre-resolved OTel fields without
+// Meta/Metrics map allocations.
+func (sc *SpanConcentrator) NewStatSpanFromNative(in NativeStatSpanInput) (statSpan *StatSpan, ok bool) {
+	eligibleSpanKind := sc.computeStatsBySpanKind && computeStatsForSpanKind(in.SpanKind)
+	if !(in.IsTopLevel || in.Measured || eligibleSpanKind) {
+		return nil, false
+	}
+	var matchingPeers []string
+	for _, t := range peerTagKeysToAggregateForSpan(in.SpanKind, in.BaseService, in.PeerTagKeys) {
+		if v := in.PeerTagValues[t]; v != "" {
+			v = obfuscate.QuantizePeerIPAddresses(v)
+			matchingPeers = append(matchingPeers, t+":"+v)
+		}
+	}
+	var matchingAdditional []string
+	for _, t := range in.AdditionalMetricTagKeys {
+		if v := in.AdditionalMetricTagValues[t]; v != "" {
+			matchingAdditional = append(matchingAdditional, t+":"+v)
+		}
+	}
+	return &StatSpan{
+		service:                      in.Service,
+		resource:                     in.Resource,
+		name:                         in.Name,
+		typ:                          in.Type,
+		error:                        in.Error,
+		parentID:                     in.ParentID,
+		start:                        in.Start,
+		duration:                     in.Duration,
+		spanKind:                     in.SpanKind,
+		serviceSource:                in.ServiceSource,
+		statusCode:                   in.StatusCode,
+		isTopLevel:                   in.IsTopLevel,
+		matchingPeerTags:             matchingPeers,
+		matchingAdditionalMetricTags: matchingAdditional,
+		grpcStatusCode:               parseGRPCStatusString(in.GRPCStatusCode),
+		httpMethod:                   in.HTTPMethod,
+		httpEndpoint:                 in.HTTPEndpoint,
+	}, true
+}
+
 // NewStatSpanFromV1 is a helper version of NewStatSpan that builds a StatSpan from an idx.InternalSpan.
 func (sc *SpanConcentrator) NewStatSpanFromV1(s *idx.InternalSpan, peerTags []string, additionalMetricTagKeys []string) (statSpan *StatSpan, ok bool) {
 	eligibleSpanKind := sc.computeStatsBySpanKind && computeStatsForSpanKindV1(s.Kind())
